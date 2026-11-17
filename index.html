@@ -191,6 +191,13 @@
     .lic-total-banner{flex-direction:column; align-items:flex-start; gap:8px;}
     .lic-total-banner .note{text-align:left !important; max-width:none !important;}
   }
+  #tab-licencias .lic-total-banner{margin:0 0 18px;}
+  #licMesesTable th, #licMesesTable td{padding:9px 6px;}
+  #licMesesTable th.num, #licMesesTable td.lic-mes{text-align:center;}
+  #licMesesTable td.lic-mes.ok{background:var(--green-soft);}
+  #licMesesTable td.lic-mes.late{background:var(--red-soft);}
+  #licMesesTable td.lic-mes input{width:19px; height:19px; accent-color:var(--purple); vertical-align:middle; cursor:pointer;}
+  #licMesesTable .debe{display:block; font-family:var(--mono); font-size:8.5px; font-weight:700; color:var(--red); margin-top:2px; letter-spacing:.04em;}
 </style>
 </head>
 <body>
@@ -273,12 +280,15 @@
     <div class="tab-content" id="tab-licencias">
       <div class="eyebrow">LICENCIAS · NEGOCIO</div>
       <div class="tab-title">O365 y Gsuite que revendes.</div>
-      <div class="tab-desc">Marca cada cliente cuando te pague — la ganancia disponible se actualiza sola.</div>
-      <table id="licenciasTable"></table>
+      <div class="tab-desc">Ganancia definida por cliente (venta neta menos costo). Los pagos se marcan mes a mes en la tabla de abajo.</div>
       <div class="lic-total-banner">
-        <div><div class="note">Disponible este mes</div><div class="amt" id="licTotal"></div></div>
+        <div><div class="note">Ganancia mensual (venta neta − costo)</div><div class="amt" id="licTotal"></div></div>
         <div class="note" id="licNota" style="text-align:right; max-width:250px;"></div>
       </div>
+      <table id="licenciasTable"></table>
+      <div class="tab-title" style="font-size:13.5px; margin:24px 0 4px;">Pagos por mes</div>
+      <div class="tab-desc" style="margin-bottom:10px;">Últimos 3 meses. Si un cliente paga tarde, marca el mes que está pagando. En rojo, lo que está atrasado.</div>
+      <table id="licMesesTable"></table>
     </div>
 
     <div class="tab-content" id="tab-historial">
@@ -301,7 +311,7 @@ const T = { bols:'tblgJwqO9ZDHlrcyy', mov:'tblX4joy1nITOL9ds', lic:'tblbbNWqXtzu
 const F = {
   bols:{name:'fldfvxJeUKt2MhmcX', limite:'fldstytU8vDJlp4iA', corteDia:'fldOEnwAVsaoMTOEY', pagoDia:'fldmLxXnhMytcJi3O', cierre:'fldMHxiAerS3STZNH', pago:'fldTYA0rhJqdTaQNR', saldo:'fldhXViPsP5HmoJwT', cierreProy:'fld99AO3GZkxaamaH', pagoProy:'fldb6Ret0r5Qe2HFM'},
   mov:{desc:'fldJxn0cA8JdG1ye0', bolsillo:'fldVjcwwy1V474aen', tipo:'fldfYt60dqMb415KP', monto:'fld10zoVkHAIXaQbn', origen:'fldMJG2txgHmiZRAT', estado:'fldPNA6GQWh9sZ5yt', fecha:'fld4O9VeJkQjUvYVQ', ciclo:'fldAJjfvg4BloSuJK', revisado:'fldZP2pxjGHh6PhqH'},
-  lic:{cliente:'fldfTBCv8vBppcZiP', diaPago:'fldK0ptMmYG9VqAxv', ventaBruta:'fld3Bx5gufioQkfE7', retencion:'fld3ijuH3WMN32Ip6', ventaNeta:'fldHGfqzC1F3cEckm', costo:'fldjI6rcC5t29K6NW', ganancia:'fldy8l3Jxmp6DCIla', pagado:'fldukNsXNp9YkC7lA', mesCheck:'fldprUlXBX57cD1jw'},
+  lic:{cliente:'fldfTBCv8vBppcZiP', diaPago:'fldK0ptMmYG9VqAxv', ventaBruta:'fld3Bx5gufioQkfE7', retencion:'fld3ijuH3WMN32Ip6', ventaNeta:'fldHGfqzC1F3cEckm', costo:'fldjI6rcC5t29K6NW', ganancia:'fldy8l3Jxmp6DCIla', pagado:'fldukNsXNp9YkC7lA', mesCheck:'fldprUlXBX57cD1jw', mesesPagados:'fldIEMaf8M4e8LTlf'},
   gf:{cat:'fldiBWV9uHPZwOR0n', q15:'fldJPqgT0l3jOpy7u', q30:'fldViFblXjPocvV8O', revisado:'fld5ukNr7GDHolh41'},
   sh:{servicio:'fldYKOD2R3TXGT84c', grupo:'fldPh1CnuAk4c4GFh', valor:'fldP1RPWU3eAyLK4i', pagado:'fldInzK4ZVgPnItpn', mesCheck:'fldk5tSyYyyinpZoT'},
   cf:{nombre:'fld0x3Bgp8hwVZMtj', bolsillo:'fldRrMDikBh3snHMy', tipo:'fld6K0rUyT8NzhxcY', monto:'fldPXcwW4GVb5S900', activo:'fldHL2JCnYAjXKm6G'},
@@ -381,7 +391,7 @@ async function loadAll(completo = true, previo = null){
   STATE = {
     bolsillos: bolsRes.records.map(r=>({id:r.id, ...Object.fromEntries(Object.entries(F.bols).map(([k,fid])=>[k, r.cellValuesByFieldId[fid]]))})),
     movimientos: movRes.records.map(r=>({id:r.id, desc:r.cellValuesByFieldId[F.mov.desc], bolsillo:r.cellValuesByFieldId[F.mov.bolsillo], tipo:selName(r.cellValuesByFieldId[F.mov.tipo]), monto:r.cellValuesByFieldId[F.mov.monto]||0, origen:selName(r.cellValuesByFieldId[F.mov.origen]), estado:selName(r.cellValuesByFieldId[F.mov.estado]), ciclo:selName(r.cellValuesByFieldId[F.mov.ciclo])||'actual', revisado:!!r.cellValuesByFieldId[F.mov.revisado], creado:r.createdTime||''})).sort((a,b)=>(a.creado||'').localeCompare(b.creado||'')),
-    licencias: licRes.records.map(r=>({id:r.id, cliente:r.cellValuesByFieldId[F.lic.cliente], diaPago:r.cellValuesByFieldId[F.lic.diaPago], ventaBruta:r.cellValuesByFieldId[F.lic.ventaBruta]||0, retencion:r.cellValuesByFieldId[F.lic.retencion]||0, ventaNeta:r.cellValuesByFieldId[F.lic.ventaNeta]||0, costo:r.cellValuesByFieldId[F.lic.costo]||0, ganancia:r.cellValuesByFieldId[F.lic.ganancia]||0, pagado:!!r.cellValuesByFieldId[F.lic.pagado], mesCheck:r.cellValuesByFieldId[F.lic.mesCheck]||''})),
+    licencias: licRes.records.map(r=>({id:r.id, cliente:r.cellValuesByFieldId[F.lic.cliente], diaPago:r.cellValuesByFieldId[F.lic.diaPago], ventaBruta:r.cellValuesByFieldId[F.lic.ventaBruta]||0, retencion:r.cellValuesByFieldId[F.lic.retencion]||0, ventaNeta:r.cellValuesByFieldId[F.lic.ventaNeta]||0, costo:r.cellValuesByFieldId[F.lic.costo]||0, ganancia:r.cellValuesByFieldId[F.lic.ganancia]||0, pagado:!!r.cellValuesByFieldId[F.lic.pagado], mesCheck:r.cellValuesByFieldId[F.lic.mesCheck]||'', mesesPagados:parseMeses(r.cellValuesByFieldId[F.lic.mesesPagados])})),
     gastosFijos: gfRes.records.map(r=>({id:r.id, cat:r.cellValuesByFieldId[F.gf.cat], q15:r.cellValuesByFieldId[F.gf.q15]||0, q30:r.cellValuesByFieldId[F.gf.q30]||0, revisado:!!r.cellValuesByFieldId[F.gf.revisado]})),
     serviciosHogar: shRes.records.map(r=>({id:r.id, servicio:r.cellValuesByFieldId[F.sh.servicio], grupo:selName(r.cellValuesByFieldId[F.sh.grupo]), valor:r.cellValuesByFieldId[F.sh.valor]||0, pagado:!!r.cellValuesByFieldId[F.sh.pagado], mesCheck:r.cellValuesByFieldId[F.sh.mesCheck]||''})),
     conceptosFijos: cfRes.records.map(r=>({id:r.id, nombre:r.cellValuesByFieldId[F.cf.nombre], bolsillo:r.cellValuesByFieldId[F.cf.bolsillo], tipo:selName(r.cellValuesByFieldId[F.cf.tipo]), monto:r.cellValuesByFieldId[F.cf.monto]||0, activo:!!r.cellValuesByFieldId[F.cf.activo]})),
@@ -413,12 +423,37 @@ function computeBolsillo(b){
   const movsProy = STATE.movimientos.filter(m=>m.bolsillo===b.name && m.ciclo==='proyectado');
   return { actual: computeCiclo(movsActual, b.saldo||0), proyectado: computeCiclo(movsProy, 0) };
 }
+// ---- Licencias: pagos por mes ----
+// Cada cliente guarda en "Meses pagados" los meses (AAAA-MM, separados por coma) que ya pagó.
+function parseMeses(v){ return String(v||'').split(',').map(s=>s.trim()).filter(Boolean); }
+// Si el dato viene de una copia vieja (sin mesesPagados), se usa el check antiguo como respaldo.
+function mesesDe(c){ if(Array.isArray(c.mesesPagados)) return c.mesesPagados; return (c.pagado && c.mesCheck) ? [c.mesCheck] : []; }
+function mesKeyOffset(off){ const d = new Date(today.getFullYear(), today.getMonth()+off, 1); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
+// Orden de clientes: primero Gsuite, luego O365; dentro de cada grupo, por nombre
+function licOrdenadas(){
+  const g = n => { const s = String(n||'').trim().toLowerCase(); return s.startsWith('gsuite') ? 0 : s.startsWith('o365') ? 1 : 2; };
+  return [...STATE.licencias].sort((a,b)=> g(a.cliente)-g(b.cliente) || String(a.cliente||'').localeCompare(String(b.cliente||''),'es'));
+}
+function licVentanaMeses(){ return [mesKeyOffset(-2), mesKeyOffset(-1), monthKey()]; }
+function mesLabel(k){
+  const [y,m] = k.split('-');
+  const n = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'][(+m||1)-1] || m;
+  return (+y === today.getFullYear()) ? n : `${n} ${String(y).slice(2)}`;
+}
+// Atrasado: mes pasado sin pagar, o el mes actual cuando ya pasó el día de pago.
+function licMesLate(c, k, mk){
+  if(mesesDe(c).includes(k)) return false;
+  if(k < mk) return true;
+  return k === mk && today.getDate() > (c.diaPago || 31);
+}
 function computeLicenciasDisponible(){
   const mk = monthKey();
-  const pagadosEsteMes = STATE.licencias.filter(c=>c.pagado && c.mesCheck===mk);
+  const pagadosEsteMes = STATE.licencias.filter(c=>mesesDe(c).includes(mk));
   const disponible = pagadosEsteMes.reduce((s,c)=>s+c.ganancia,0);
   const total = STATE.licencias.reduce((s,c)=>s+c.ganancia,0);
-  return {disponible, total, pagados:pagadosEsteMes.length, deTotal:STATE.licencias.length};
+  let atrasados = 0;
+  STATE.licencias.forEach(c=>licVentanaMeses().forEach(k=>{ if(licMesLate(c,k,mk)) atrasados++; }));
+  return {disponible, total, pagados:pagadosEsteMes.length, deTotal:STATE.licencias.length, atrasados};
 }
 
 /* ============ CIERRE DE CICLO ============
@@ -557,18 +592,14 @@ async function marcarCobrado(movId){
   });
 }
 
-async function toggleLicPagado(licId){
+async function toggleLicMes(licId, mk){
   await withBusy(async ()=>{
     const c = STATE.licencias.find(x=>x.id===licId);
-    const mk = monthKey();
-    const isPaidNow = c.pagado && c.mesCheck===mk;
-    if(isPaidNow){
-      await callTool('update_records_for_table', {baseId:BASE_ID, tableId:T.lic, records:[{id:licId, fields:{[F.lic.pagado]:false}}]});
-      c.pagado = false;
-    } else {
-      await callTool('update_records_for_table', {baseId:BASE_ID, tableId:T.lic, records:[{id:licId, fields:{[F.lic.pagado]:true, [F.lic.mesCheck]:mk}}]});
-      c.pagado = true; c.mesCheck = mk;
-    }
+    const set = new Set(mesesDe(c));
+    if(set.has(mk)) set.delete(mk); else set.add(mk);
+    const arr = [...set].sort();
+    await callTool('update_records_for_table', {baseId:BASE_ID, tableId:T.lic, records:[{id:licId, fields:{[F.lic.mesesPagados]: arr.join(',')}}]});
+    c.mesesPagados = arr;
     renderAll();
   });
 }
@@ -861,18 +892,30 @@ function recalcServicios(){
 
 function renderLicencias(){
   const mk = monthKey();
-  const rows = STATE.licencias.map(c=>{
-    const pagado = c.pagado && c.mesCheck===mk;
+  const rows = licOrdenadas().map(c=>{
+    const pagado = mesesDe(c).includes(mk);
     return `<tr style="${pagado?'background:var(--green-soft);':''}">
-      <td><label class="chk-label" style="display:inline-flex;"><input type="checkbox" ${pagado?'checked':''} onchange="toggleLicPagado('${c.id}')"><span>${c.cliente}</span></label> <span class="bolsillo-meta">(paga día ${c.diaPago})</span></td>
+      <td><span>${c.cliente}</span> <span class="bolsillo-meta">(paga día ${c.diaPago})</span></td>
       <td class="num" data-l="Venta bruta">${fmt(c.ventaBruta)}</td><td class="num" data-l="Retención">${c.retencion?fmt(c.retencion):"—"}</td><td class="num" data-l="Venta neta">${fmt(c.ventaNeta)}</td><td class="num" data-l="Costo">${fmt(c.costo)}</td>
       <td class="num" data-l="Ganancia" style="color:var(--green); font-weight:700;">${fmt(c.ganancia)}</td>
       <td class="num" data-l="Estado">${pagado?'<span class="tag green">Pagado</span>':'<span class="tag gray">Pendiente</span>'}</td></tr>`;
   }).join('');
   document.getElementById('licenciasTable').innerHTML = `<thead><tr><th>Cliente</th><th class="num">Venta bruta</th><th class="num">Retención</th><th class="num">Venta neta</th><th class="num">Costo</th><th class="num">Ganancia</th><th class="num">Estado</th></tr></thead><tbody>${rows}</tbody>`;
   const lic = computeLicenciasDisponible();
-  document.getElementById('licTotal').textContent = `${fmt(lic.disponible)} de ${fmt(lic.total)}`;
-  document.getElementById('licNota').textContent = `${lic.pagados}/${lic.deTotal} clientes pagaron este mes. Se reinicia solo al empezar un mes nuevo.`;
+  document.getElementById('licTotal').textContent = fmt(lic.total);
+  document.getElementById('licNota').textContent = `Suma de ${lic.deTotal} clientes. No cambia con los pagos.`;
+
+  // Tabla de pagos por mes (últimos 3 meses)
+  const meses = licVentanaMeses();
+  const filasMes = licOrdenadas().map(c=>{
+    const celdas = meses.map(k=>{
+      const ok = mesesDe(c).includes(k);
+      const late = licMesLate(c,k,mk);
+      return `<td class="num lic-mes ${ok?'ok':late?'late':''}"><input type="checkbox" ${ok?'checked':''} aria-label="${c.cliente} ${mesLabel(k)}" onchange="toggleLicMes('${c.id}','${k}')">${late?'<span class="debe">DEBE</span>':''}</td>`;
+    }).join('');
+    return `<tr><td>${c.cliente}</td>${celdas}</tr>`;
+  }).join('');
+  document.getElementById('licMesesTable').innerHTML = `<thead><tr><th>Cliente</th>${meses.map(k=>`<th class="num">${mesLabel(k)}</th>`).join('')}</tr></thead><tbody>${filasMes}</tbody>`;
 }
 
 function renderHistorial(){
@@ -924,8 +967,9 @@ function actualizarResumenBotones(){
     // Licencias
     const lic = computeLicenciasDisponible();
     const faltan = lic.deTotal - lic.pagados;
-    set('licencias', `Disponible: <b class="verde">${fmt(lic.disponible)}</b> · ${lic.pagados}/${lic.deTotal} pagaron`,
-                     faltan>0 ? `Faltan ${faltan} por pagar · ganancia total ${fmt(lic.total)}` : `Todas pagaron · ganancia total ${fmt(lic.total)}`);
+    set('licencias', `Ganancia: <b class="verde">${fmt(lic.total)}</b> · ${lic.pagados}/${lic.deTotal} pagaron`,
+                     lic.atrasados>0 ? `Faltan ${faltan} este mes · <b class="rojo">${lic.atrasados} ${lic.atrasados===1?'atrasado':'atrasados'}</b>`
+                                     : (faltan>0 ? `Faltan ${faltan} por pagar · ganancia total ${fmt(lic.total)}` : `Todas pagaron · ganancia total ${fmt(lic.total)}`));
     // Historial
     const cic = [...new Set(STATE.movimientos.map(m=>m.ciclo).filter(c=>c && String(c).startsWith('cerrado-')))].sort();
     if(cic.length){
