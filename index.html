@@ -337,6 +337,11 @@ async function callTool(name, args){
   if(!res.ok || data.error) throw new Error(data.error || `Error del servidor (${res.status})`);
   return data.result;
 }
+function esErrorLimite(err){ return /billing plan limit|maximum number of requests|límite mensual/i.test(String((err && err.message) || err || '')); }
+function mensajeError(err){
+  if(esErrorLimite(err)) return 'Airtable alcanzó el límite mensual de llamadas del plan Free (normalmente se reinicia el día 1 del mes). Mientras tanto no se puede leer ni guardar nada nuevo.';
+  return String((err && err.message) || err || 'Error desconocido');
+}
 const selName = v => (v && typeof v === 'object') ? v.name : v;
 const fmt = n => n===null||n===undefined ? "—" : new Intl.NumberFormat('es-CO',{style:'currency',currency:'COP',maximumFractionDigits:0}).format(n);
 const today = new Date();
@@ -375,29 +380,59 @@ function nextOccurrenceOfDay(day){
 
 let STATE = null; // { bolsillos:[], movimientos:[], licencias:[], gastosFijos:[], serviciosHogar:[] }
 
-// completo=false: no vuelve a pedir Licencias ni ConceptosFijos (casi no cambian) y reutiliza los de `previo`.
+/* Los movimientos de ciclos cerrados (cerrado-AAAA-MM) son la mayoría de los registros y NO se piden en
+   cada carga: solo se leen al abrir "Historial" y se guardan en este dispositivo (CERRADOS_KEY).
+   CERRADOS === null significa "todavía no cargados". */
+let CERRADOS = null;
+const CERRADOS_KEY = 'mf_cerrados_v1';
+const esCerrado = m => !!(m && m.ciclo && String(m.ciclo).startsWith('cerrado-'));
+const porCreado = (a,b)=>(a.creado||'').localeCompare(b.creado||'');
+const mapMov = r => ({id:r.id, desc:r.cellValuesByFieldId[F.mov.desc], bolsillo:r.cellValuesByFieldId[F.mov.bolsillo], tipo:selName(r.cellValuesByFieldId[F.mov.tipo]), monto:r.cellValuesByFieldId[F.mov.monto]||0, origen:selName(r.cellValuesByFieldId[F.mov.origen]), estado:selName(r.cellValuesByFieldId[F.mov.estado]), ciclo:selName(r.cellValuesByFieldId[F.mov.ciclo])||'actual', revisado:!!r.cellValuesByFieldId[F.mov.revisado], creado:r.createdTime||''});
+function guardarCerrados(){
+  try{ localStorage.setItem(CERRADOS_KEY, JSON.stringify({ movs: CERRADOS, ts: Date.now() })); }catch{}
+}
+(function(){
+  try{
+    const p = JSON.parse(localStorage.getItem(CERRADOS_KEY) || 'null');
+    if(p && Array.isArray(p.movs)) CERRADOS = p.movs;
+  }catch{}
+})();
+// Si una respuesta trae cerrados (Worker antiguo sin filtro, o una copia local vieja), ya son TODOS los cerrados:
+// se aprovechan sin gastar llamadas y se dejan fuera de STATE.
+function separarCerrados(movs){
+  const cer = movs.filter(esCerrado);
+  if(cer.length){ CERRADOS = cer.sort(porCreado); guardarCerrados(); }
+  return movs.filter(m=>!esCerrado(m));
+}
+
+// completo=false: reutiliza de `previo` las tablas "lentas" (Licencias, ConceptosFijos, GastosFijos,
+// ServiciosHogar y PagosFijosMes) y solo pide Bolsillos y Movimientos (sin cerrados).
 async function loadAll(completo = true, previo = null){
   const vacio = Promise.resolve({records:[]});
   const reusar = !completo && previo;
   const [bolsRes, movRes, licRes, gfRes, shRes, cfRes, pfRes] = await Promise.all([
     callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.bols}),
-    callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.mov, pageSize:1000}),
+    callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.mov, pageSize:1000, filtro:'sin_cerrados'}),
     reusar ? vacio : callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.lic}),
-    callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.gf}),
-    callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.sh}),
+    reusar ? vacio : callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.gf}),
+    reusar ? vacio : callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.sh}),
     reusar ? vacio : callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.cf}),
-    callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.pf}),
+    reusar ? vacio : callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.pf}),
   ]);
+  if(movRes.filtro === 'respaldo'){ try{ console.info('Mis Finanzas: el filtro de ciclos cerrados usó el respaldo (se leyó todo y se filtró en el Worker).'); }catch{} }
   STATE = {
     bolsillos: bolsRes.records.map(r=>({id:r.id, ...Object.fromEntries(Object.entries(F.bols).map(([k,fid])=>[k, r.cellValuesByFieldId[fid]]))})),
-    movimientos: movRes.records.map(r=>({id:r.id, desc:r.cellValuesByFieldId[F.mov.desc], bolsillo:r.cellValuesByFieldId[F.mov.bolsillo], tipo:selName(r.cellValuesByFieldId[F.mov.tipo]), monto:r.cellValuesByFieldId[F.mov.monto]||0, origen:selName(r.cellValuesByFieldId[F.mov.origen]), estado:selName(r.cellValuesByFieldId[F.mov.estado]), ciclo:selName(r.cellValuesByFieldId[F.mov.ciclo])||'actual', revisado:!!r.cellValuesByFieldId[F.mov.revisado], creado:r.createdTime||''})).sort((a,b)=>(a.creado||'').localeCompare(b.creado||'')),
+    movimientos: separarCerrados(movRes.records.map(mapMov)).sort(porCreado),
     licencias: licRes.records.map(r=>({id:r.id, cliente:r.cellValuesByFieldId[F.lic.cliente], diaPago:r.cellValuesByFieldId[F.lic.diaPago], ventaBruta:r.cellValuesByFieldId[F.lic.ventaBruta]||0, retencion:r.cellValuesByFieldId[F.lic.retencion]||0, ventaNeta:r.cellValuesByFieldId[F.lic.ventaNeta]||0, costo:r.cellValuesByFieldId[F.lic.costo]||0, ganancia:r.cellValuesByFieldId[F.lic.ganancia]||0, pagado:!!r.cellValuesByFieldId[F.lic.pagado], mesCheck:r.cellValuesByFieldId[F.lic.mesCheck]||'', mesesPagados:parseMeses(r.cellValuesByFieldId[F.lic.mesesPagados])})),
     gastosFijos: gfRes.records.map(r=>({id:r.id, cat:r.cellValuesByFieldId[F.gf.cat], q15:r.cellValuesByFieldId[F.gf.q15]||0, q30:r.cellValuesByFieldId[F.gf.q30]||0, revisado:!!r.cellValuesByFieldId[F.gf.revisado]})),
     serviciosHogar: shRes.records.map(r=>({id:r.id, servicio:r.cellValuesByFieldId[F.sh.servicio], grupo:selName(r.cellValuesByFieldId[F.sh.grupo]), valor:r.cellValuesByFieldId[F.sh.valor]||0, pagado:!!r.cellValuesByFieldId[F.sh.pagado], mesCheck:r.cellValuesByFieldId[F.sh.mesCheck]||''})),
     conceptosFijos: cfRes.records.map(r=>({id:r.id, nombre:r.cellValuesByFieldId[F.cf.nombre], bolsillo:r.cellValuesByFieldId[F.cf.bolsillo], tipo:selName(r.cellValuesByFieldId[F.cf.tipo]), monto:r.cellValuesByFieldId[F.cf.monto]||0, activo:!!r.cellValuesByFieldId[F.cf.activo]})),
     pagosFijosMes: pfRes.records.map(r=>({id:r.id, nombre:r.cellValuesByFieldId[F.pf.nombre], dia:r.cellValuesByFieldId[F.pf.dia]||0, valor:r.cellValuesByFieldId[F.pf.valor]||0, pagado:!!r.cellValuesByFieldId[F.pf.pagado], mesCheck:r.cellValuesByFieldId[F.pf.mesCheck]||''})),
   };
-  if(reusar){ STATE.licencias = previo.licencias || []; STATE.conceptosFijos = previo.conceptosFijos || []; }
+  if(reusar){
+    STATE.licencias = previo.licencias || []; STATE.conceptosFijos = previo.conceptosFijos || [];
+    STATE.gastosFijos = previo.gastosFijos || []; STATE.serviciosHogar = previo.serviciosHogar || []; STATE.pagosFijosMes = previo.pagosFijosMes || [];
+  }
   else { LENTA_TS = Date.now(); }
   const BOLSILLO_ORDER = ['TC_S','TC_L','TC_D','TC_S+'];
   STATE.bolsillos.sort((a,b)=>BOLSILLO_ORDER.indexOf(a.name)-BOLSILLO_ORDER.indexOf(b.name));
@@ -493,6 +528,11 @@ async function checkAndCloseCycles(){
     for(const chunk of chunkArray(updates, 10)){
       await callTool('update_records_for_table', {baseId:BASE_ID, tableId:T.mov, records:chunk});
     }
+    // Lo que acaba de archivarse se suma al historial local (si ya estaba cargado), sin leer nada más de Airtable.
+    if(Array.isArray(CERRADOS)){
+      [...actualMovs, ...yaEnSaldo, ...yaAplicadas].forEach(m=>CERRADOS.push({...m, ciclo:tag}));
+      guardarCerrados();
+    }
 
     const nuevoCierreProy = advanceMonthToDay(b.cierreProy, b.corteDia);
     const nuevoPagoProy = advanceMonthToDay(b.pagoProy, b.pagoDia);
@@ -549,6 +589,7 @@ document.getElementById('sideNav').addEventListener('click', function(e){
     btn.classList.add('active');
     document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
     pane.style.display = '';
+    if(btn.dataset.tab === 'historial' && STATE) abrirHistorial();
     if(window.matchMedia('(max-width:860px)').matches){
       setTimeout(()=>{ try{ btn.scrollIntoView({behavior:'smooth', block:'start'}); }catch{} }, 60);
     }
@@ -580,7 +621,7 @@ else if(mqMovil.addListener){ mqMovil.addListener(ubicarSecciones); }
 async function withBusy(fn){
   document.getElementById('statusBadge').textContent = 'Guardando…';
   try{ await fn(); saveCache(); document.getElementById('statusBadge').textContent = 'Sincronizado · ' + new Date().toLocaleTimeString('es-CO'); }
-  catch(err){ document.getElementById('statusBadge').textContent = 'Error al guardar'; document.getElementById('statusBadge').classList.add('err'); document.getElementById('globalError').innerHTML = `<div class="alert"><strong>No se pudo guardar:</strong> ${err.message}</div>`; }
+  catch(err){ document.getElementById('statusBadge').textContent = 'Error al guardar'; document.getElementById('statusBadge').classList.add('err'); document.getElementById('globalError').innerHTML = `<div class="alert"><strong>No se pudo guardar:</strong> ${escHtml(mensajeError(err))}</div>`; }
 }
 
 async function marcarCobrado(movId){
@@ -918,9 +959,29 @@ function renderLicencias(){
   document.getElementById('licMesesTable').innerHTML = `<thead><tr><th>Cliente</th>${meses.map(k=>`<th class="num">${mesLabel(k)}</th>`).join('')}</tr></thead><tbody>${filasMes}</tbody>`;
 }
 
+const escHtml = t => String(t==null?'':t).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let HIST_CARGANDO = false, HIST_ERROR = '';
+// Lee los ciclos cerrados de Airtable (una vez; después quedan guardados en este dispositivo).
+async function abrirHistorial(forzar){
+  if(HIST_CARGANDO) return;
+  if(CERRADOS !== null && !forzar) return;
+  HIST_CARGANDO = true; HIST_ERROR = '';
+  renderHistorial();
+  try{
+    const res = await callTool('list_records_for_table', {baseId:BASE_ID, tableId:T.mov, pageSize:1000, filtro:'solo_cerrados'});
+    CERRADOS = res.records.map(mapMov).filter(esCerrado).sort(porCreado);
+    guardarCerrados();
+  }catch(err){ HIST_ERROR = mensajeError(err); }
+  HIST_CARGANDO = false;
+  renderHistorial(); actualizarResumenBotones();
+}
+
 function renderHistorial(){
   const box = document.getElementById('historialContent');
-  const cerrados = STATE.movimientos.filter(m=>m.ciclo && m.ciclo.startsWith('cerrado-'));
+  if(HIST_CARGANDO){ box.innerHTML = '<p class="empty-hint">Cargando historial…</p>'; return; }
+  if(HIST_ERROR){ box.innerHTML = `<div class="alert"><strong>No se pudo cargar el historial:</strong> ${escHtml(HIST_ERROR)}</div><button type="button" class="status-badge" style="cursor:pointer;" onclick="abrirHistorial(true)">Reintentar</button>`; return; }
+  if(CERRADOS === null){ box.innerHTML = '<p class="empty-hint">El historial se carga al abrir esta sección.</p>'; return; }
+  const cerrados = CERRADOS;
   if(!cerrados.length){ box.innerHTML = '<p class="empty-hint">Todavía no se cerró ningún ciclo.</p>'; return; }
   const groups = {};
   cerrados.forEach(m=>{ const key = `${m.bolsillo}|${m.ciclo}`; (groups[key] = groups[key]||[]).push(m); });
@@ -936,7 +997,7 @@ function renderHistorial(){
       <div class="bar-labels"><span>Entradas ${fmt(entradas)}</span><span>Salidas ${fmt(salidas)}</span></div>
       <ul class="mov-list" style="margin-top:10px;">${movs.map(m=>`<li><span class="desc">${m.desc}</span><span class="amt" style="color:${m.tipo==='entrada'?'var(--green)':'var(--red)'}">${fmt(m.monto)}</span></li>`).join('')}</ul>
     </div>`;
-  }).join('');
+  }).join('') + `<p class="empty-hint">Historial guardado en este dispositivo. <a href="#" onclick="abrirHistorial(true);return false;">Recargar desde Airtable</a> (gasta varias llamadas).</p>`;
 }
 
 function actualizarResumenBotones(){
@@ -971,7 +1032,11 @@ function actualizarResumenBotones(){
                      lic.atrasados>0 ? `Faltan ${faltan} este mes · <b class="rojo">${lic.atrasados} ${lic.atrasados===1?'atrasado':'atrasados'}</b>`
                                      : (faltan>0 ? `Faltan ${faltan} por pagar · ganancia total ${fmt(lic.total)}` : `Todas pagaron · ganancia total ${fmt(lic.total)}`));
     // Historial
-    const cic = [...new Set(STATE.movimientos.map(m=>m.ciclo).filter(c=>c && String(c).startsWith('cerrado-')))].sort();
+    if(CERRADOS === null){
+      set('historial', 'Ciclos cerrados', 'Se cargan al abrir esta sección');
+      return;
+    }
+    const cic = [...new Set(CERRADOS.map(m=>m.ciclo).filter(c=>c && String(c).startsWith('cerrado-')))].sort();
     if(cic.length){
       const [y,m] = cic[cic.length-1].replace('cerrado-','').split('-');
       const meses=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
@@ -985,14 +1050,19 @@ function renderAll(){
 }
 
 /* ============ CACHÉ LOCAL ============
-   Guarda una copia de STATE en localStorage para no volver a pedir las 7 tablas
-   cada vez que se abre la página. Si la copia tiene menos de CACHE_TTL_MS, se usa
-   directo (0 llamadas a Airtable). Si es más vieja, se pide todo fresco.
+   Guarda una copia de STATE en localStorage para no volver a pedir las tablas a Airtable
+   cada vez que se abre la página (el plan Free da solo 1.000 llamadas al mes y cada 100 registros leídos = 1 llamada).
+   - Menos de CACHE_TTL_MS: se usa la copia directo (0 llamadas).
+   - Más vieja: se piden solo Bolsillos y Movimientos sin cerrados (unas 2-3 llamadas), y las tablas "lentas"
+     (Licencias, ConceptosFijos, GastosFijos, ServiciosHogar, PagosFijosMes) se reutilizan hasta LENTAS_TTL_MS.
+   - "↻ Actualizar": pide todo menos los ciclos cerrados (unas 7-8 llamadas).
+   - Ciclos cerrados: se leen una sola vez al abrir "Historial" y quedan guardados en este dispositivo.
+   - Si Airtable no responde (por ejemplo, límite mensual agotado), se muestra la última copia guardada.
 */
 const CACHE_KEY = 'mf_cache_v1';
 const CACHE_TTL_MS = 60 * 60 * 1000;        // 1 hora: dentro de este tiempo se abre sin llamar a Airtable
-const LENTAS_TTL_MS = 6 * 60 * 60 * 1000;   // Licencias y ConceptosFijos se piden como máximo cada 6 horas
-let LENTA_TS = 0;                            // cuándo se pidieron por última vez esas dos tablas
+const LENTAS_TTL_MS = 6 * 60 * 60 * 1000;   // las tablas lentas se piden como máximo cada 6 horas
+let LENTA_TS = 0;                            // cuándo se pidieron por última vez esas tablas
 
 function saveCache(){
   try{ localStorage.setItem(CACHE_KEY, JSON.stringify({ state: STATE, ts: Date.now(), tsLenta: LENTA_TS })); }
@@ -1004,6 +1074,11 @@ function loadCache(){
     if(!raw) return null;
     const parsed = JSON.parse(raw);
     if(!parsed || !parsed.state || !parsed.ts) return null;
+    // Copias guardadas por versiones anteriores traen los ciclos cerrados dentro de movimientos: se separan.
+    if(Array.isArray(parsed.state.movimientos)){
+      parsed.state.movimientos = (CERRADOS === null) ? separarCerrados(parsed.state.movimientos)
+                                                      : parsed.state.movimientos.filter(m=>!esCerrado(m));
+    }
     return parsed;
   }catch{ return null; }
 }
@@ -1018,12 +1093,12 @@ async function startApp(forceRefresh){
     } else {
       const previo = loadCache();   // se usa también en "Actualizar" solo para conservar la hora de las tablas lentas
       const lentasVigentes = !forceRefresh && previo && previo.tsLenta && (Date.now() - previo.tsLenta) < LENTAS_TTL_MS;
-      if(lentasVigentes){ LENTA_TS = previo.tsLenta; await loadAll(false, previo.state); }  // 5 llamadas
-      else { await loadAll(true); }                                                          // 7 llamadas
+      if(lentasVigentes){ LENTA_TS = previo.tsLenta; await loadAll(false, previo.state); }  // 2-3 llamadas
+      else { await loadAll(true); }                                                          // 7-8 llamadas
       saveCache();
     }
     const resumenCierre = await checkAndCloseCycles();
-    if(resumenCierre.length){ await loadAll(); saveCache(); }
+    if(resumenCierre.length){ await loadAll(false, STATE); saveCache(); }   // el cierre solo cambia Bolsillos y Movimientos
     renderAll();
     if(resumenCierre.length){
       document.getElementById('cycleNotice').innerHTML = `<div class="sync-note">${resumenCierre.join('<br>')}</div>`;
@@ -1037,9 +1112,21 @@ async function startApp(forceRefresh){
       document.getElementById('pinError').textContent = 'El PIN guardado ya no es válido. Ingrésalo de nuevo.';
       return;
     }
+    // Sin respuesta de Airtable: si hay una copia guardada (aunque esté vencida), se muestra para poder consultar.
+    // No se cierran ciclos ni se escribe nada en este modo.
+    const guardado = loadCache();
+    if(guardado && guardado.state){
+      STATE = guardado.state; LENTA_TS = guardado.tsLenta || 0;
+      try{ renderAll(); }catch{}
+      const cuando = new Date(guardado.ts).toLocaleString('es-CO',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+      document.getElementById('statusBadge').textContent = 'Sin conexión con Airtable · datos del ' + cuando;
+      document.getElementById('statusBadge').classList.add('err');
+      document.getElementById('globalError').innerHTML = `<div class="alert"><strong>Mostrando la última copia guardada (${escHtml(cuando)}).</strong> ${escHtml(mensajeError(err))}</div>`;
+      return;
+    }
     document.getElementById('statusBadge').textContent = 'Error al cargar';
     document.getElementById('statusBadge').classList.add('err');
-    document.getElementById('globalError').innerHTML = `<div class="alert"><strong>No se pudo cargar Airtable:</strong> ${err.message}</div>`;
+    document.getElementById('globalError').innerHTML = `<div class="alert"><strong>No se pudo cargar Airtable:</strong> ${escHtml(mensajeError(err))}</div>`;
   }
 }
 
